@@ -113,6 +113,10 @@ gbifApiUrl: 'https://api.gbif.org/v1/'
 # Term used as unique key for resources repatriated/synced from GBIF (e.g. "occurrenceID").
 # Leave empty to keep the default of using gbifID.
 gbifUniqueKeyTerm: ""
+# Checklist GBIF uses for taxonomic interpretation (taxonKey, scientificName, ...) in occurrence downloads.
+# "7ddf754f-d193-4cc9-b351-99906754a03b" is the Catalogue of Life eXtended Release.
+# Leave empty to keep GBIF's default (the GBIF Backbone Taxonomy).
+gbifDownloadChecklistKey: ""
 gbifWebsite: "https://www.gbif-test.org/"
 
 # country 3 digit ISO code. Non-empty value required at startup

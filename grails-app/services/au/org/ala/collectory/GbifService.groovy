@@ -1,6 +1,7 @@
 package au.org.ala.collectory
 
 import grails.converters.JSON
+import grails.util.Holders
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import org.apache.commons.io.FileUtils
@@ -475,6 +476,12 @@ class GbifService {
      * @return
      */
     static String downloadFromGBIF(Map requestBody, URL endpointUrl, String username, String password) throws Exception {
+        // Taxonomy GBIF uses for the taxon fields in the download (e.g. the Catalogue of Life).
+        // Without a checklistKey GBIF falls back to its old Backbone Taxonomy.
+        String checklistKey = Holders.config.getProperty('gbifDownloadChecklistKey', String, '')?.trim()
+        if (checklistKey && !requestBody.containsKey('checklistKey')) {
+            requestBody = requestBody + [checklistKey: checklistKey]
+        }
         StringEntity requestEntity = new StringEntity(
                 JsonOutput.toJson(requestBody),
                 "application/json",
