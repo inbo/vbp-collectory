@@ -184,6 +184,8 @@ class UrlMappings {
         "/ws/gbif/scan/"(controller: 'gbif', action: 'scan')
         "/ws/gbif/scan/$uid(.$format)?"(controller: 'gbif', action: 'scan')
         "/ws/gbif/scanResources"(controller: 'gbif', action: 'scanResources')
+        "/ws/gbif/sync"(controller: 'gbif', action: 'startAutomaticSync', method: 'POST')
+        "/ws/gbif/syncStatus"(controller: 'gbif', action: 'syncStatus', method: 'GET')
 
         // high-performance name lookup from uid list
         "/ws/resolveNames/$uids"(controller: 'data', action: 'resolveNames')

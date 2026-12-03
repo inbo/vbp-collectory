@@ -96,7 +96,7 @@ class GbifService {
      * @param uploadedFile
      * @return
      */
-    def createOrUpdateGBIFResource(File uploadedFile){
+    def createOrUpdateGBIFResource(File uploadedFile, String targetUid = null){
         //1) Extract the ZIP file
         //2) Extract the JSON for the data resource to create
         def json = extractDataResourceJSON(uploadedFile, uploadedFile.getParentFile());
@@ -105,8 +105,20 @@ class GbifService {
         json['contentTypes'] = (['point occurrence data', 'gbif import'] as JSON).toString()
         log.info("The JSON to create the dr : " + json)
 
-        //3) Create or update the data resource
-        def dr = dataResourceFetchService.findByGuidSafe(json.guid)
+        //3) Create or update the data resource. With a target uid the archive goes to exactly that resource,
+        //   because several resources can share a GBIF key (e.g. a whole dataset and a region of it).
+        def dr
+        if (targetUid) {
+            dr = DataResource.findByUid(targetUid)
+            if (!dr) {
+                throw new IllegalStateException("No data resource with uid ${targetUid}")
+            }
+            if (dr.guid != json.guid) {
+                throw new IllegalStateException("Archive is for GBIF dataset ${json.guid} but ${targetUid} has guid ${dr.guid}")
+            }
+        } else {
+            dr = dataResourceFetchService.findByGuidSafe(json.guid)
+        }
         if (!dr){
             dr = crudService.insertDataResource(json)
         } else {
@@ -147,7 +159,9 @@ class GbifService {
             String targetFileName = UploadPathHelper.getUploadFilePath(grailsApplication.config.uploadFilePath, dataResourceUid, fileId, file.getName())
             File targetFile = new File(targetFileName)
             FileUtils.forceMkdir(targetFile.getParentFile())
-            file.renameTo(targetFile)
+            if (!file.renameTo(targetFile)) {
+                throw new IOException("Could not move ${file} to ${targetFile}")
+            }
             log.info("Finished moving the file for " + dataResourceUid + " to " + targetFileName)
             DataResource.withTransaction {
                 def dr = dataResourceFetchService.findByUidSafe(dataResourceUid)
@@ -164,9 +178,25 @@ class GbifService {
                 log.info("Finished saving the connection params for " + dataResourceUid)
             }
         } catch (Exception e){
+            // Rethrown so that a failed update is reported instead of looking successful
             log.error(e.getClass().toString() + " : " + e.getMessage(), e)
+            throw e
         }
     }
+
+    /**
+     * Adds or replaces values in the connection_parameters of a data resource, keeping the other values.
+     */
+    void mergeConnectionParameters(String uid, Map values) {
+        DataResource.withTransaction {
+            def dr = DataResource.findByUid(uid)
+            def connParams = new JsonSlurper().parseText(dr.connectionParameters ?: '{}')
+            values.each { key, value -> connParams[key] = value }
+            dr.connectionParameters = new JsonOutput().toJson(connParams)
+            dr.save(flush: true)
+        }
+    }
+
 
     /**
      * Extracts all the details from the GBIF download to use for the data resource.
