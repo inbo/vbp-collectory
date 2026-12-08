@@ -107,23 +107,28 @@ class GbifService {
 
         //3) Create or update the data resource. With a target uid the archive goes to exactly that resource,
         //   because several resources can share a GBIF key (e.g. a whole dataset and a region of it).
+        //   The lookup and the update run in one transaction: this method also runs in a background thread,
+        //   where a plain GORM finder fails with "No Session found for current thread".
         def dr
         if (targetUid) {
-            dr = DataResource.findByUid(targetUid)
-            if (!dr) {
-                throw new IllegalStateException("No data resource with uid ${targetUid}")
-            }
-            if (dr.guid != json.guid) {
-                throw new IllegalStateException("Archive is for GBIF dataset ${json.guid} but ${targetUid} has guid ${dr.guid}")
+            DataResource.withTransaction {
+                dr = DataResource.findByUid(targetUid)
+                if (!dr) {
+                    throw new IllegalStateException("No data resource with uid ${targetUid}")
+                }
+                if (dr.guid != json.guid) {
+                    throw new IllegalStateException("Archive is for GBIF dataset ${json.guid} but ${targetUid} has guid ${dr.guid}")
+                }
+                crudService.updateDataResource(dr, json)
             }
         } else {
             dr = dataResourceFetchService.findByGuidSafe(json.guid)
-        }
-        if (!dr){
-            dr = crudService.insertDataResource(json)
-        } else {
-            DataResource.withTransaction {
-                crudService.updateDataResource(dr, json)
+            if (!dr){
+                dr = crudService.insertDataResource(json)
+            } else {
+                DataResource.withTransaction {
+                    crudService.updateDataResource(dr, json)
+                }
             }
         }
 

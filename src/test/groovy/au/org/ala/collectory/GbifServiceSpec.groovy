@@ -74,7 +74,7 @@ class GbifServiceSpec extends Specification implements ServiceUnitTest<GbifServi
         }]
         service.dataResourceFetchService = [findByGuidSafe: { String guid -> null }]
         service.grailsApplication = [config: [uploadFilePath: dir.absolutePath, gbifApiUrl: dir.toURI().toString()]]
-        File download = new File(dir, 'occurrence/download/id.zip')
+        File download = new File(dir, 'occurrence/download/request/id.zip')
         download.parentFile.mkdirs()
         download.text = 'archive'
         service.metaClass.isDataAvailableForResource = { String guid -> true }
@@ -90,7 +90,7 @@ class GbifServiceSpec extends Specification implements ServiceUnitTest<GbifServi
         def load = service.downloadGbifDataset('dataset', null, null)
 
         then:
-        load.complete
+        load.isComplete()
         !service.loading
         load.phase == expectedPhase
         load.dataResourceUid == (fail ? null : 'dr1')
@@ -109,7 +109,7 @@ class GbifServiceSpec extends Specification implements ServiceUnitTest<GbifServi
         def nextLoad = service.downloadGbifDataset('next-dataset', null, null)
 
         then:
-        nextLoad.complete
+        nextLoad.isComplete()
         service.getDatasetKeyStatusInfoFor('next-dataset').is(nextLoad)
         !service.loading
 
@@ -135,7 +135,7 @@ class GbifServiceSpec extends Specification implements ServiceUnitTest<GbifServi
         def load = service.downloadGbifDataset('dataset', null, null)
 
         then:
-        load.complete
+        load.isComplete()
         !service.loading
         load.phase == 'Failed. Please check your authentication credentials are valid.'
     }

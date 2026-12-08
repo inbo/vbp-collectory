@@ -54,6 +54,37 @@ class GbifSyncService {
         runs.values().any { it.status == 'RUNNING' }
     }
 
+    /**
+     * Starts a run only when no other run is queued or running. The check and the start are one step,
+     * so two requests at the same time cannot both start a run. Returns null when a run is already active.
+     */
+    synchronized Map startSyncIfIdle(List<String> uids, String label) {
+        if (isRunning()) {
+            return null
+        }
+        startSync(uids, label)
+    }
+
+    /**
+     * The number of records in the archive the resource uses now.
+     * Throws when that archive cannot be read, so that the update is not made unchecked.
+     */
+    int archiveRecordCount(DataResource dr) {
+        File archive = archiveFileOf(dr)
+        if (!archive?.exists()) {
+            throw new IllegalStateException("The current archive of ${dr.uid} cannot be found, so the update cannot be checked; nothing was changed")
+        }
+        countRecords(archive)
+    }
+
+    static File archiveFileOf(DataResource dr) {
+        String url = connectionValue(dr, 'url') as String
+        if (!url) {
+            return null
+        }
+        new File(url.replaceFirst('^file:/+', '/'))
+    }
+
     Map status(String loadGuid) {
         runs[loadGuid]
     }
@@ -184,7 +215,8 @@ class GbifSyncService {
     String reloadResource(Map item) {
         DataResource before = DataResource.withTransaction { DataResource.findByUid(item.uid) }
         String regionBefore = before.region
-        def recordsBefore = connectionValue(before, 'recordCount')
+        // The baseline for the shrink check: the count stored at the last update, else the count of the archive in place
+        Integer recordsBefore = (connectionValue(before, 'recordCount') as Integer) ?: archiveRecordCount(before)
 
         String downloadId = startScopedDownload(item.guid, item.scope)
         if (!downloadId) {
@@ -211,7 +243,7 @@ class GbifSyncService {
             retry { fetchArchive(download.downloadLink as String, archive) }
 
             records = countRecords(archive)
-            checkArchive(records, download.totalRecords as Integer, recordsBefore as Integer)
+            checkArchive(records, download.totalRecords as Integer, recordsBefore)
 
             gbifService.createOrUpdateGBIFResource(archive, item.uid)
         } finally {

@@ -214,4 +214,45 @@ class GbifSyncServiceSpec extends Specification implements ServiceUnitTest<GbifS
         then:
         noExceptionThrown()
     }
+
+    def "a new sync is not started while another run is active"() {
+        given:
+        service.runs['running-run'] = [loadGuid: 'running-run', status: 'RUNNING']
+
+        expect:
+        service.startSyncIfIdle(['dr-test'], 'label') == null
+    }
+
+    def "the baseline count is read from the archive the resource uses"() {
+        given:
+        File archive = File.createTempFile('dwca-baseline', '.zip')
+        archive.deleteOnExit()
+        new java.util.zip.ZipOutputStream(new FileOutputStream(archive)).withCloseable { zip ->
+            zip.putNextEntry(new java.util.zip.ZipEntry('occurrence.txt'))
+            zip.write("gbifID\tcountry\n1\tBE\n2\tBE\n3\tBE\n".bytes)
+            zip.closeEntry()
+        }
+        def dr = resource(connectionParameters: groovy.json.JsonOutput.toJson([url: "file:///${archive.absolutePath}"]))
+
+        expect:
+        service.archiveRecordCount(dr) == 3
+    }
+
+    def "a resource whose archive cannot be found is refused before any download is requested"() {
+        given:
+        def dr = resource(connectionParameters: '{"url":"file:////no/such/archive.zip"}')
+
+        when:
+        service.archiveRecordCount(dr)
+
+        then:
+        thrown(IllegalStateException)
+        0 * gbifService.startGBIFDownload(_, _)
+    }
+
+    def "the archive path is taken from the file: URL"() {
+        expect:
+        GbifSyncService.archiveFileOf(resource(connectionParameters: '{"url":"file:////data/collectory/upload/x.zip"}')) ==
+                new File('/data/collectory/upload/x.zip')
+    }
 }

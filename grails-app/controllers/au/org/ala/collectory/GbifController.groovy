@@ -246,10 +246,10 @@ class GbifController {
         if (!found) {
             return renderJsonError(404, "No matching GBIF resource found")
         }
-        if (gbifSyncService.isRunning()) {
+        def sync = gbifSyncService.startSyncIfIdle(found*.uid, label)
+        if (!sync) {
             return renderJsonError(409, "A GBIF sync is already running")
         }
-        def sync = gbifSyncService.startSync(found*.uid, label)
         response.status = 202
         render([loadGuid: sync.loadGuid, status: sync.status, resources: found.size(), label: label] as JSON)
     }
