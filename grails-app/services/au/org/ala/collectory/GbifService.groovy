@@ -528,6 +528,7 @@ class GbifService {
                     def defer = { c -> pool.submit(c as Callable) }
 
                         defer {
+                          try {
                             Boolean skipReload = false
                             def existingDataResource = dataResourceFetchService.findByGuidSafe(l.gbifResourceUid)
                             if (!reloadExisting){
@@ -540,16 +541,12 @@ class GbifService {
                             // is data available
                             if (!isDataAvailableForResource(l.gbifResourceUid)){
                                 l.phase = "Data is currently not available for this resource through GBIF"
-                                loading = false
-                                l.setCompleted()
                                 return null
                             }
 
                             if (skipReload){
                                 l.phase = "Resource is already loaded. To reload check the reload existing resource checkbox"
-                                loading = false
                                 l.dataResourceUid = existingDataResource.uid
-                                l.setCompleted()
                                 return null
 
                             } else {
@@ -584,7 +581,6 @@ class GbifService {
                                             IOUtils.copy(instream, outstream);
                                         } catch (Exception e) {
                                             l.phase = "Failed To download from GBIF."
-                                            loading = false;
                                             return null;
 
                                         } finally {
@@ -611,17 +607,19 @@ class GbifService {
                                     } else {
                                         l.phase = "Download Failed: " + status
                                     }
-                                    //Thread.sleep(5000)
-                                    l.setCompleted()
-                                    //l.dataResourceUid="dr123"
-                                    //check to see if all the items have finished loading
-                                    loading = false
                                 } else {
                                     l.phase = "Failed. Please check your authentication credentials are valid."
-                                    loading = false
                                     return null
                                 }
                             }
+                          } catch (Exception e) {
+                            l.phase = "GBIF download or data resource creation failed."
+                            log.error("GBIF download for ${l.gbifResourceUid} failed", e)
+                            throw e
+                          } finally {
+                            l.setCompleted()
+                            loading = false
+                          }
                         }
                 }
             })
