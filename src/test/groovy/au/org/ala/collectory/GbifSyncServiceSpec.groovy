@@ -12,7 +12,7 @@ class GbifSyncServiceSpec extends Specification implements ServiceUnitTest<GbifS
     }
 
     private DataResource resource(Map props) {
-        def dr = new DataResource(uid: 'dr-test', name: 'Test', guid: 'some-guid',
+        def dr = new DataResource(uid: 'dr-test', name: 'Test', guid: 'some-guid', gbifDataset: true,
                 lastUpdated: new Date(0), connectionParameters: '{}')
         props.each { k, v -> dr[k] = v }
         dr
@@ -148,5 +148,135 @@ class GbifSyncServiceSpec extends Specification implements ServiceUnitTest<GbifS
         1 * gbifService.startGBIFDownloadForRegion('some-guid', 'BEL.2_1')
         1 * gbifService.startGBIFDownload('some-guid', 'BE')
         1 * gbifService.startGBIFDownload('some-guid', null)
+    }
+
+    def "a resource that is not a GBIF dataset is refused"() {
+        when:
+        def plan = service.planResource(resource(gbifDataset: false))
+
+        then:
+        plan.action == 'REFUSE'
+        0 * gbifService.getGbifDatasetLastUpdated(_)
+    }
+
+    def "a resource is updated when GBIF published after the stored GBIF date, even if it was edited later"() {
+        given:
+        gbifService.getGbifDatasetLastUpdated('some-guid') >> new Date(20000)
+
+        when:
+        def plan = service.planResource(resource(lastUpdated: new Date(30000),
+                connectionParameters: '{"gbifPubDate":10000}'))
+
+        then:
+        plan.action == 'UPDATE'
+    }
+
+    def "a resource is skipped when GBIF has not published since the stored GBIF date"() {
+        given:
+        gbifService.getGbifDatasetLastUpdated('some-guid') >> new Date(10000)
+
+        when:
+        def plan = service.planResource(resource(lastUpdated: new Date(30000),
+                connectionParameters: '{"gbifPubDate":10000}'))
+
+        then:
+        plan.action == 'SKIP'
+    }
+
+    def "an archive with no records is refused"() {
+        when:
+        GbifSyncService.checkArchive(0, 0, null)
+
+        then:
+        thrown(IllegalStateException)
+    }
+
+    def "an archive whose count differs from GBIF is refused"() {
+        when:
+        GbifSyncService.checkArchive(99, 100, null)
+
+        then:
+        thrown(IllegalStateException)
+    }
+
+    def "an archive that lost more than half of its stored records is refused"() {
+        when:
+        GbifSyncService.checkArchive(400, 400, 1000)
+
+        then:
+        thrown(IllegalStateException)
+    }
+
+    def "an archive that matches GBIF and keeps most of its records is accepted"() {
+        when:
+        GbifSyncService.checkArchive(900, 900, 1000)
+
+        then:
+        noExceptionThrown()
+    }
+
+    def "a new sync is not started while another run is active"() {
+        given:
+        service.runs['running-run'] = [loadGuid: 'running-run', status: 'RUNNING']
+
+        expect:
+        service.startSyncIfIdle(['dr-test'], 'label') == null
+    }
+
+    def "the baseline count is read from the archive the resource uses"() {
+        given:
+        File archive = File.createTempFile('dwca-baseline', '.zip')
+        archive.deleteOnExit()
+        new java.util.zip.ZipOutputStream(new FileOutputStream(archive)).withCloseable { zip ->
+            zip.putNextEntry(new java.util.zip.ZipEntry('occurrence.txt'))
+            zip.write("gbifID\tcountry\n1\tBE\n2\tBE\n3\tBE\n".bytes)
+            zip.closeEntry()
+        }
+        def dr = resource(connectionParameters: groovy.json.JsonOutput.toJson([url: "file:///${archive.absolutePath}"]))
+
+        expect:
+        service.archiveRecordCount(dr) == 3
+    }
+
+    def "a resource whose archive cannot be found is refused before any download is requested"() {
+        given:
+        def dr = resource(connectionParameters: '{"url":"file:////no/such/archive.zip"}')
+
+        when:
+        service.archiveRecordCount(dr)
+
+        then:
+        thrown(IllegalStateException)
+        0 * gbifService.startGBIFDownload(_, _)
+    }
+
+    def "the archive path is taken from the file: URL"() {
+        expect:
+        GbifSyncService.archiveFileOf(resource(connectionParameters: '{"url":"file:////data/collectory/upload/x.zip"}')) ==
+                new File('/data/collectory/upload/x.zip')
+    }
+
+    def "saving the connection form keeps the GBIF area filter and sync details it does not send"() {
+        when:
+        Map kept = GbifSyncService.preserveSyncParameters([protocol: 'DwCA', url: 'file:///new.zip'],
+                '{"url":"file:///old.zip","scope":{"type":"gadm","value":"BEL.2_1"},"region":"BEL.2_1","gbifPubDate":1000,"recordCount":42}')
+
+        then:
+        kept.url == 'file:///new.zip'
+        kept.scope == [type: 'gadm', value: 'BEL.2_1']
+        kept.region == 'BEL.2_1'
+        kept.gbifPubDate == 1000
+        kept.recordCount == 42
+    }
+
+    def "a value sent by the form is not overwritten by the stored one"() {
+        expect:
+        GbifSyncService.preserveSyncParameters([scope: [type: 'none']], '{"scope":{"type":"gadm","value":"BEL.2_1"}}').scope == [type: 'none']
+    }
+
+    def "unknown uids are reported"() {
+        expect:
+        GbifSyncService.unknownUids(['dr1', 'drX', 'dr2'], ['dr1', 'dr2']) == ['drX']
+        GbifSyncService.unknownUids(['dr1'], ['dr1']) == []
     }
 }

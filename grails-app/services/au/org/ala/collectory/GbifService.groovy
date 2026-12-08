@@ -97,7 +97,7 @@ class GbifService {
      * @param uploadedFile
      * @return
      */
-    def createOrUpdateGBIFResource(File uploadedFile){
+    def createOrUpdateGBIFResource(File uploadedFile, String targetUid = null){
         //1) Extract the ZIP file
         //2) Extract the JSON for the data resource to create
         def json = extractDataResourceJSON(uploadedFile, uploadedFile.getParentFile());
@@ -106,13 +106,30 @@ class GbifService {
         json['contentTypes'] = (['point occurrence data', 'gbif import'] as JSON).toString()
         log.info("The JSON to create the dr : " + json)
 
-        //3) Create or update the data resource
-        def dr = dataResourceFetchService.findByGuidSafe(json.guid)
-        if (!dr){
-            dr = crudService.insertDataResource(json)
-        } else {
+        //3) Create or update the data resource. With a target uid the archive goes to exactly that resource,
+        //   because several resources can share a GBIF key (e.g. a whole dataset and a region of it).
+        //   The lookup and the update run in one transaction: this method also runs in a background thread,
+        //   where a plain GORM finder fails with "No Session found for current thread".
+        def dr
+        if (targetUid) {
             DataResource.withTransaction {
+                dr = DataResource.findByUid(targetUid)
+                if (!dr) {
+                    throw new IllegalStateException("No data resource with uid ${targetUid}")
+                }
+                if (dr.guid != json.guid) {
+                    throw new IllegalStateException("Archive is for GBIF dataset ${json.guid} but ${targetUid} has guid ${dr.guid}")
+                }
                 crudService.updateDataResource(dr, json)
+            }
+        } else {
+            dr = dataResourceFetchService.findByGuidSafe(json.guid)
+            if (!dr){
+                dr = crudService.insertDataResource(json)
+            } else {
+                DataResource.withTransaction {
+                    crudService.updateDataResource(dr, json)
+                }
             }
         }
 
@@ -148,7 +165,9 @@ class GbifService {
             String targetFileName = UploadPathHelper.getUploadFilePath(grailsApplication.config.uploadFilePath, dataResourceUid, fileId, file.getName())
             File targetFile = new File(targetFileName)
             FileUtils.forceMkdir(targetFile.getParentFile())
-            file.renameTo(targetFile)
+            if (!file.renameTo(targetFile)) {
+                throw new IOException("Could not move ${file} to ${targetFile}")
+            }
             log.info("Finished moving the file for " + dataResourceUid + " to " + targetFileName)
             DataResource.withTransaction {
                 def dr = dataResourceFetchService.findByUidSafe(dataResourceUid)
@@ -165,9 +184,25 @@ class GbifService {
                 log.info("Finished saving the connection params for " + dataResourceUid)
             }
         } catch (Exception e){
+            // Rethrown so that a failed update is reported instead of looking successful
             log.error(e.getClass().toString() + " : " + e.getMessage(), e)
+            throw e
         }
     }
+
+    /**
+     * Adds or replaces values in the connection_parameters of a data resource, keeping the other values.
+     */
+    void mergeConnectionParameters(String uid, Map values) {
+        DataResource.withTransaction {
+            def dr = DataResource.findByUid(uid)
+            def connParams = new JsonSlurper().parseText(dr.connectionParameters ?: '{}')
+            values.each { key, value -> connParams[key] = value }
+            dr.connectionParameters = new JsonOutput().toJson(connParams)
+            dr.save(flush: true)
+        }
+    }
+
 
     /**
      * Extracts all the details from the GBIF download to use for the data resource.
@@ -505,6 +540,7 @@ class GbifService {
                     def defer = { c -> pool.submit(c as Callable) }
 
                         defer {
+                          try {
                             Boolean skipReload = false
                             def existingDataResource = dataResourceFetchService.findByGuidSafe(l.gbifResourceUid)
                             if (!reloadExisting){
@@ -517,21 +553,20 @@ class GbifService {
                             // is data available
                             if (!isDataAvailableForResource(l.gbifResourceUid)){
                                 l.phase = "Data is currently not available for this resource through GBIF"
-                                loading = false
-                                l.setCompleted()
                                 return null
                             }
 
                             if (skipReload){
                                 l.phase = "Resource is already loaded. To reload check the reload existing resource checkbox"
-                                loading = false
                                 l.dataResourceUid = existingDataResource.uid
-                                l.setCompleted()
                                 return null
 
                             } else {
 
                                 log.info("Submitting " + l + " to be processed")
+                                // Read before the download starts: if GBIF republishes during the download,
+                                // the stored date must stay older than that publication so the next sync picks it up.
+                                Date publishedAt = getGbifDatasetLastUpdated(l.gbifResourceUid)
                                 //1) Start the download
                                 // Same filter as the original download: region code if set, else country code, else none
                                 String downloadId = l.region ? startGBIFDownloadForRegion(l.gbifResourceUid, l.region) : startGBIFDownload(l.gbifResourceUid, l.repatriationCountry)
@@ -561,7 +596,6 @@ class GbifService {
                                             IOUtils.copy(instream, outstream);
                                         } catch (Exception e) {
                                             l.phase = "Failed To download from GBIF."
-                                            loading = false;
                                             return null;
 
                                         } finally {
@@ -574,6 +608,9 @@ class GbifService {
                                         def dr = createOrUpdateGBIFResource(new File(tmpFileName))
                                         if (dr) {
                                             storeDownloadScope(dr.uid, downloadScope(l.repatriationCountry, l.region, null))
+                                            if (publishedAt) {
+                                                mergeConnectionParameters(dr.uid, [gbifPubDate: publishedAt.time])
+                                            }
                                         }
                                         l.phase = "GBIF Data resource created..."
                                         if (dr && existingDataResource) {
@@ -588,17 +625,19 @@ class GbifService {
                                     } else {
                                         l.phase = "Download Failed: " + status
                                     }
-                                    //Thread.sleep(5000)
-                                    l.setCompleted()
-                                    //l.dataResourceUid="dr123"
-                                    //check to see if all the items have finished loading
-                                    loading = false
                                 } else {
                                     l.phase = "Failed. Please check your authentication credentials are valid."
-                                    loading = false
                                     return null
                                 }
                             }
+                          } catch (Exception e) {
+                            l.phase = "GBIF download or data resource creation failed."
+                            log.error("GBIF download for ${l.gbifResourceUid} failed", e)
+                            throw e
+                          } finally {
+                            l.setCompleted()
+                            loading = false
+                          }
                         }
                 }
             })

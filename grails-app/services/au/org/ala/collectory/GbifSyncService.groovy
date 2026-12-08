@@ -12,10 +12,12 @@ import java.util.concurrent.Executors
 import java.util.zip.ZipFile
 
 /**
- * First version of the automatic GBIF synchronisation.
+ * Automatic GBIF synchronisation.
  *
- * Only the resources of a data provider that GBIF has published after the collectory last updated them are reloaded.
- * Each one is reloaded with the region (or country) it was originally loaded with, so Flanders stays Flanders.
+ * Only the resources that are linked to a GBIF dataset and that GBIF has published after the last download
+ * are reloaded. Each one is reloaded with the area (region, country or polygon) it was originally loaded with,
+ * so Flanders stays Flanders. A new archive is only put in place after it has passed the checks in checkArchive.
+ *
  * Every step is logged with the prefix [GBIF-SYNC].
  */
 class GbifSyncService {
@@ -28,25 +30,125 @@ class GbifSyncService {
     static final long POLL_WAIT_MS = 60000L
     static final int MAX_POLLS = 720
     static final List END_STATUSES = ["SUCCEEDED", "CANCELLED", "FAILED", "KILLED", "SUSPENDED", "UNKNOWN"]
+    static final double MIN_RECORD_RATIO = 0.5
 
     def executor = Executors.newSingleThreadExecutor()
     def runs = new ConcurrentHashMap()
 
     /**
-     * Starts a synchronisation run for the given resources. The plan is returned at once; downloads run in the background.
+     * True while a run is queued or running. A new run is refused in that case.
      */
-    Map startSync(List<DataResource> resources, String label) {
-        List plan = resources.collect { planResource(it) }
+    boolean isRunning() {
+        runs.values().any { it.status == 'RUNNING' }
+    }
+
+    /**
+     * Starts a synchronisation run for the resources with the given uids, but only when no other run is queued
+     * or running. Returns null when a run is already active.
+     * The check and the start are one synchronised step, so two requests at the same time cannot both start a run.
+     * Nothing is planned or downloaded in the request: both happen in the background.
+     */
+    synchronized Map startSyncIfIdle(List<String> uids, String label) {
+        if (isRunning()) {
+            return null
+        }
         String loadGuid = UUID.randomUUID().toString()
-        runs[loadGuid] = [loadGuid: loadGuid, label: label, startedAt: new Date(), status: 'RUNNING', plan: plan, results: new ConcurrentHashMap()]
-        plan.findAll { it.action != 'UPDATE' }.each { record(loadGuid, it.uid, it.action, it.reason) }
-        executor.submit({ runSync(loadGuid, plan) } as Callable)
-        log.info("[GBIF-SYNC] run ${loadGuid} started for ${label}: ${plan.count { it.action == 'UPDATE' }} to update")
-        [loadGuid: loadGuid, plan: plan]
+        runs[loadGuid] = [loadGuid: loadGuid, label: label, startedAt: new Date(), status: 'RUNNING', plan: [], results: new ConcurrentHashMap()]
+        executor.submit({ runSync(loadGuid, uids) } as Callable)
+        log.info("[GBIF-SYNC] run ${loadGuid} queued for ${label}")
+        [loadGuid: loadGuid, status: 'RUNNING']
+    }
+
+    /**
+     * The number of records in the archive the resource uses now.
+     * Throws when that archive cannot be read, so that the update is not made unchecked.
+     */
+    int archiveRecordCount(DataResource dr) {
+        File archive = archiveFileOf(dr)
+        if (!archive?.exists()) {
+            throw new IllegalStateException("The current archive of ${dr.uid} cannot be found, so the update cannot be checked; nothing was changed")
+        }
+        countRecords(archive)
+    }
+
+    /**
+     * The connection parameters that a connection-form save does not manage, and that a sync needs:
+     * the GBIF area filter and the sync details. They are kept when a form saves the connection.
+     */
+    static final List PRESERVED_PARAMETERS = ['scope', 'region', 'gbifPubDate', 'recordCount']
+
+    /**
+     * Keeps the preserved values that the form did not send, so that saving the connection form cannot widen a
+     * filtered GBIF resource at the next sync.
+     */
+    static Map preserveSyncParameters(Map updated, String existingJson) {
+        Map existing = new groovy.json.JsonSlurper().parseText(existingJson ?: '{}') as Map
+        PRESERVED_PARAMETERS.each { key ->
+            if (!updated.containsKey(key) && existing.containsKey(key)) {
+                updated[key] = existing[key]
+            }
+        }
+        updated
+    }
+
+    /**
+     * The uids that were asked for but do not exist as data resources.
+     */
+    static List<String> unknownUids(List<String> requested, List<String> found) {
+        requested.findAll { !(it in found) }
+    }
+
+    static File archiveFileOf(DataResource dr) {
+        String url = connectionValue(dr, 'url') as String
+        if (!url) {
+            return null
+        }
+        new File(url.replaceFirst('^file:/+', '/'))
     }
 
     Map status(String loadGuid) {
         runs[loadGuid]
+    }
+
+    void runSync(String loadGuid, List<String> uids) {
+        try {
+            List<DataResource> found = DataResource.withTransaction { DataResource.findAllByUidInList(uids) }
+            List plan = uids.collect { uid ->
+                DataResource dr = found.find { it.uid == uid }
+                dr ? safePlan(dr) : [uid: uid, name: null, action: 'REFUSE', reason: 'No data resource with this uid']
+            }
+            runs[loadGuid].plan = plan
+            plan.findAll { it.action != 'UPDATE' }.each { record(loadGuid, it.uid, it.action, it.reason) }
+            plan.findAll { it.action == 'UPDATE' }.each { Map item ->
+                record(loadGuid, item.uid, 'RUNNING', "Requesting GBIF download for ${scopeLabel(item.scope)}")
+                try {
+                    record(loadGuid, item.uid, 'UPDATED', reloadResource(item))
+                } catch (Exception e) {
+                    log.error("[GBIF-SYNC] ${item.uid} failed: ${e.message}", e)
+                    record(loadGuid, item.uid, 'FAILED', e.message)
+                }
+            }
+        } catch (Exception e) {
+            log.error("[GBIF-SYNC] run ${loadGuid} stopped: ${e.message}", e)
+            runs[loadGuid].error = e.message
+        } finally {
+            runs[loadGuid].status = 'COMPLETED'
+            log.info("[GBIF-SYNC] run ${loadGuid} completed")
+        }
+    }
+
+    private Map safePlan(DataResource dr) {
+        try {
+            planResource(dr)
+        } catch (Exception e) {
+            log.error("[GBIF-SYNC] could not plan ${dr.uid}: ${e.message}", e)
+            [uid: dr.uid, name: dr.name, action: 'REFUSE', reason: "Could not check GBIF: ${e.message}"]
+        }
+    }
+
+    void record(String loadGuid, String uid, String status, String message) {
+        runs[loadGuid].results[uid] = [status: status, message: message, time: new Date()]
+        log.info("[GBIF-SYNC] ${uid}: ${status} ${message ?: ''}")
     }
 
     /**
@@ -55,6 +157,10 @@ class GbifSyncService {
     Map planResource(DataResource dr) {
         Map plan = [uid: dr.uid, name: dr.name, guid: dr.guid, lastUpdated: dr.lastUpdated,
                     region: dr.region, country: dr.repatriationCountry, scope: scopeOf(dr), action: 'REFUSE', reason: '']
+        if (!dr.gbifDataset) {
+            plan.reason = 'Not a GBIF dataset, so there is no GBIF download to update it from'
+            return plan
+        }
         if (!dr.guid) {
             plan.reason = 'No GBIF key on this resource'
             return plan
@@ -65,14 +171,32 @@ class GbifSyncService {
             plan.reason = 'GBIF publication date unavailable'
             return plan
         }
-        if (dr.lastUpdated && !pubDate.after(dr.lastUpdated)) {
+        Date lastSynced = lastSyncedAt(dr)
+        if (lastSynced && !pubDate.after(lastSynced)) {
             plan.action = 'SKIP'
-            plan.reason = 'Already up to date with GBIF'
+            plan.reason = "Already up to date with GBIF (downloaded for GBIF publication ${lastSynced})"
             return plan
         }
         plan.action = 'UPDATE'
-        plan.reason = "GBIF published ${pubDate} after the last update ${dr.lastUpdated}, area ${scopeLabel(plan.scope)}"
+        plan.reason = "GBIF published ${pubDate} after the last download ${lastSynced}, area ${scopeLabel(plan.scope)}"
         plan
+    }
+
+    /**
+     * The GBIF publication date of the archive that is in place now.
+     * Resources synced before this was stored fall back to the collectory's last update, as before.
+     */
+    Date lastSyncedAt(DataResource dr) {
+        def stored = connectionValue(dr, 'gbifPubDate')
+        if (stored != null) {
+            return new Date(stored as long)
+        }
+        dr.lastUpdated
+    }
+
+    static Object connectionValue(DataResource dr, String key) {
+        def parsed = new groovy.json.JsonSlurper().parseText(dr.connectionParameters ?: '{}')
+        parsed instanceof Map ? parsed[key] : null
     }
 
     /**
@@ -80,7 +204,7 @@ class GbifSyncService {
      * else the country (resources downloaded before scopes were stored), else no area filter.
      */
     Map scopeOf(DataResource dr) {
-        def stored = new groovy.json.JsonSlurper().parseText(dr.connectionParameters ?: '{}')?.scope
+        def stored = connectionValue(dr, 'scope')
         if (stored instanceof Map && stored.type) {
             return stored as Map
         }
@@ -106,31 +230,14 @@ class GbifSyncService {
         }
     }
 
-    void runSync(String loadGuid, List plan) {
-        plan.findAll { it.action == 'UPDATE' }.each { Map item ->
-            record(loadGuid, item.uid, 'RUNNING', "Requesting GBIF download for ${scopeLabel(item.scope)}")
-            try {
-                record(loadGuid, item.uid, 'UPDATED', reloadResource(item))
-            } catch (Exception e) {
-                log.error("[GBIF-SYNC] ${item.uid} failed: ${e.message}", e)
-                record(loadGuid, item.uid, 'FAILED', e.message)
-            }
-        }
-        runs[loadGuid].status = 'COMPLETED'
-        log.info("[GBIF-SYNC] run ${loadGuid} completed")
-    }
-
-    void record(String loadGuid, String uid, String status, String message) {
-        runs[loadGuid].results[uid] = [status: status, message: message, time: new Date()]
-        log.info("[GBIF-SYNC] ${uid}: ${status} ${message ?: ''}")
-    }
-
     /**
      * Downloads the resource again with its original area, checks the download, and only then replaces the archive.
      */
     String reloadResource(Map item) {
         DataResource before = DataResource.withTransaction { DataResource.findByUid(item.uid) }
         String regionBefore = before.region
+        // The baseline for the shrink check is the archive in place now. A stored count can be stale when an archive is replaced outside a sync.
+        Integer recordsBefore = archiveRecordCount(before)
 
         String downloadId = startScopedDownload(item.guid, item.scope)
         if (!downloadId) {
@@ -150,22 +257,42 @@ class GbifSyncService {
         }
 
         File dir = new File(grailsApplication.config.uploadFilePath + File.separator + "tmp" + File.separator + downloadId)
-        FileUtils.forceMkdir(dir)
-        File archive = new File(dir, downloadId)
-        retry { fetchArchive(download.downloadLink as String, archive) }
+        int records
+        try {
+            FileUtils.forceMkdir(dir)
+            File archive = new File(dir, downloadId)
+            retry { fetchArchive(download.downloadLink as String, archive) }
 
-        int records = countRecords(archive)
-        if (download.totalRecords != null && records != (download.totalRecords as int)) {
-            throw new IllegalStateException("Archive has ${records} records but GBIF reports ${download.totalRecords}; nothing was changed")
+            records = countRecords(archive)
+            checkArchive(records, download.totalRecords as Integer, recordsBefore)
+
+            gbifService.createOrUpdateGBIFResource(archive, item.uid)
+        } finally {
+            // The archive has been moved into the upload folder by now (or the update failed and nothing changed)
+            FileUtils.deleteQuietly(dir)
         }
-
-        gbifService.createOrUpdateGBIFResource(archive)
 
         DataResource after = DataResource.withTransaction { DataResource.findByUid(item.uid) }
         if (after.region != regionBefore) {
             throw new IllegalStateException("Area changed from ${regionBefore} to ${after.region} during the update: check this resource")
         }
+        gbifService.mergeConnectionParameters(item.uid, [gbifPubDate: item.pubDate.time, recordCount: records])
         "Updated with ${records} records, area ${scopeLabel(item.scope)}, GBIF download ${downloadId}"
+    }
+
+    /**
+     * Refuses an archive that is empty, does not match GBIF's record count, or lost more than half of its records.
+     */
+    static void checkArchive(int records, Integer totalRecords, Integer recordsBefore) {
+        if (records == 0) {
+            throw new IllegalStateException("The new archive has no records; nothing was changed")
+        }
+        if (totalRecords != null && records != totalRecords) {
+            throw new IllegalStateException("Archive has ${records} records but GBIF reports ${totalRecords}; nothing was changed")
+        }
+        if (recordsBefore != null && records < recordsBefore * MIN_RECORD_RATIO) {
+            throw new IllegalStateException("The new archive has ${records} records, less than half of the ${recordsBefore} stored; nothing was changed. Check this resource by hand")
+        }
     }
 
     /**

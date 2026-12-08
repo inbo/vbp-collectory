@@ -44,4 +44,54 @@ class GbifControllerSpec extends Specification implements ControllerUnitTest<Gbi
         0 * asyncService.updateAllResources()
         model.errorMessage
     }
+
+    def "startAutomaticSync answers 400 and starts nothing when no uids are given"() {
+        given:
+        controller.gbifSyncService = Mock(GbifSyncService)
+        request.method = 'POST'
+        request.contentType = 'application/json'
+        request.content = '{"scope":"uids","uids":[]}'.bytes
+
+        when:
+        controller.startAutomaticSync()
+
+        then:
+        response.status == 400
+        0 * controller.gbifSyncService.startSyncIfIdle(_, _)
+    }
+
+    def "startAutomaticSync answers 400 for an unknown scope"() {
+        given:
+        controller.gbifSyncService = Mock(GbifSyncService)
+        request.method = 'POST'
+        request.contentType = 'application/json'
+        request.content = '{"scope":"everything"}'.bytes
+
+        when:
+        controller.startAutomaticSync()
+
+        then:
+        response.status == 400
+        0 * controller.gbifSyncService.startSyncIfIdle(_, _)
+    }
+
+    def "startAutomaticSync refuses unknown uids and names them"() {
+        given:
+        DataResource.metaClass.static.findAllByUidInList = { List uids -> [new DataResource(uid: 'dr-known', name: 'Known', guid: 'g', gbifDataset: true)] }
+        controller.gbifSyncService = Mock(GbifSyncService)
+        request.method = 'POST'
+        request.contentType = 'application/json'
+        request.content = '{"scope":"uids","uids":["dr-known","dr-missing"]}'.bytes
+
+        when:
+        controller.startAutomaticSync()
+
+        then:
+        response.status == 400
+        response.text.contains('dr-missing')
+        0 * controller.gbifSyncService.startSyncIfIdle(_, _)
+
+        cleanup:
+        GroovySystem.metaClassRegistry.removeMetaClass(DataResource)
+    }
 }
