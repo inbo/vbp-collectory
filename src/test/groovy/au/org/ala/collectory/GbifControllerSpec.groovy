@@ -57,7 +57,7 @@ class GbifControllerSpec extends Specification implements ControllerUnitTest<Gbi
 
         then:
         response.status == 400
-        0 * controller.gbifSyncService.startSync(_, _)
+        0 * controller.gbifSyncService.startSyncIfIdle(_, _)
     }
 
     def "startAutomaticSync answers 400 for an unknown scope"() {
@@ -72,7 +72,7 @@ class GbifControllerSpec extends Specification implements ControllerUnitTest<Gbi
 
         then:
         response.status == 400
-        0 * controller.gbifSyncService.startSync(_, _)
+        0 * controller.gbifSyncService.startSyncIfIdle(_, _)
     }
 
     def "startAutomaticSync refuses unknown uids and names them"() {

@@ -36,33 +36,27 @@ class GbifSyncService {
     def runs = new ConcurrentHashMap()
 
     /**
-     * Starts a synchronisation run for the resources with the given uids.
-     * Nothing is planned or downloaded in the request: both happen in the background, one run after the other.
-     */
-    Map startSync(List<String> uids, String label) {
-        String loadGuid = UUID.randomUUID().toString()
-        runs[loadGuid] = [loadGuid: loadGuid, label: label, startedAt: new Date(), status: 'RUNNING', plan: [], results: new ConcurrentHashMap()]
-        executor.submit({ runSync(loadGuid, uids) } as Callable)
-        log.info("[GBIF-SYNC] run ${loadGuid} queued for ${label}")
-        [loadGuid: loadGuid, status: 'RUNNING']
-    }
-
-    /**
-     * True while a run is queued or running. A new automatic run is refused in that case.
+     * True while a run is queued or running. A new run is refused in that case.
      */
     boolean isRunning() {
         runs.values().any { it.status == 'RUNNING' }
     }
 
     /**
-     * Starts a run only when no other run is queued or running. The check and the start are one step,
-     * so two requests at the same time cannot both start a run. Returns null when a run is already active.
+     * Starts a synchronisation run for the resources with the given uids, but only when no other run is queued
+     * or running. Returns null when a run is already active.
+     * The check and the start are one synchronised step, so two requests at the same time cannot both start a run.
+     * Nothing is planned or downloaded in the request: both happen in the background.
      */
     synchronized Map startSyncIfIdle(List<String> uids, String label) {
         if (isRunning()) {
             return null
         }
-        startSync(uids, label)
+        String loadGuid = UUID.randomUUID().toString()
+        runs[loadGuid] = [loadGuid: loadGuid, label: label, startedAt: new Date(), status: 'RUNNING', plan: [], results: new ConcurrentHashMap()]
+        executor.submit({ runSync(loadGuid, uids) } as Callable)
+        log.info("[GBIF-SYNC] run ${loadGuid} queued for ${label}")
+        [loadGuid: loadGuid, status: 'RUNNING']
     }
 
     /**
