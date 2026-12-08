@@ -85,6 +85,9 @@ class GbifServiceSpec extends Specification implements ServiceUnitTest<GbifServi
             [uid: 'dr1']
         }
         service.metaClass.storeDownloadScope = { String uid, Map scope -> }
+        def storedParams = [:]
+        service.metaClass.getGbifDatasetLastUpdated = { String guid -> new Date(1234L) }
+        service.metaClass.mergeConnectionParameters = { String uid, Map values -> storedParams.putAll(values) }
 
         when:
         def load = service.downloadGbifDataset('dataset', null, null)
@@ -94,6 +97,7 @@ class GbifServiceSpec extends Specification implements ServiceUnitTest<GbifServi
         !service.loading
         load.phase == expectedPhase
         load.dataResourceUid == (fail ? null : 'dr1')
+        fail || storedParams.gbifPubDate == 1234L
         if (fail) {
             try {
                 tasks[1].get()

@@ -200,7 +200,12 @@ class GbifController {
             return
         }
 
-        def sync = gbifSyncService.startSync(dataProvider.resources.findAll { it.gbifDataset }*.uid, "data provider ${dataProvider.name} (${dataProvider.uid})")
+        def sync = gbifSyncService.startSyncIfIdle(dataProvider.resources.findAll { it.gbifDataset }*.uid, "data provider ${dataProvider.name} (${dataProvider.uid})")
+        if (!sync) {
+            flash.message = "A GBIF sync is already running. Try again when it has finished."
+            redirect(action: "syncScan")
+            return
+        }
         redirect(action: "syncStatus", params: [loadGuid: sync.loadGuid])
     }
 
@@ -222,6 +227,10 @@ class GbifController {
                     return renderJsonError(400, "Give at least one uid in uids")
                 }
                 found = DataResource.findAllByUidInList(uids.collect { it.toString() })
+                List missing = GbifSyncService.unknownUids(uids.collect { it.toString() }, found*.uid)
+                if (missing) {
+                    return renderJsonError(400, "Unknown data resource uids: ${missing.join(', ')}")
+                }
                 label = "${uids.size()} selected resource(s)"
                 break
             case 'orphans':
@@ -269,6 +278,11 @@ class GbifController {
         if (params.uids) {
             List uids = params.uids.toString().split(',').collect { it.trim() }.findAll { it }
             resources = DataResource.findAllByUidInList(uids)
+            List missing = GbifSyncService.unknownUids(uids, resources*.uid)
+            if (missing) {
+                response.sendError(400, "Unknown data resource uids: ${missing.join(', ')}")
+                return
+            }
         } else if (params.orphans?.toString() == 'true') {
             resources = DataResource.findAllByDataProviderIsNull().findAll { it.gbifDataset && it.guid }
         } else if (params.all?.toString() == 'true') {
@@ -281,7 +295,12 @@ class GbifController {
             response.sendError(404, "No matching resource found")
             return
         }
-        def sync = gbifSyncService.startSync(resources*.uid, "${resources.size()} resource(s) without a data provider")
+        def sync = gbifSyncService.startSyncIfIdle(resources*.uid, "${resources.size()} resource(s) without a data provider")
+        if (!sync) {
+            flash.message = "A GBIF sync is already running. Try again when it has finished."
+            redirect(action: "syncScan")
+            return
+        }
         redirect(action: "syncStatus", params: [loadGuid: sync.loadGuid])
     }
 

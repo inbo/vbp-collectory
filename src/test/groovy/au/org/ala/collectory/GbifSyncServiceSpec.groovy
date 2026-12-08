@@ -255,4 +255,28 @@ class GbifSyncServiceSpec extends Specification implements ServiceUnitTest<GbifS
         GbifSyncService.archiveFileOf(resource(connectionParameters: '{"url":"file:////data/collectory/upload/x.zip"}')) ==
                 new File('/data/collectory/upload/x.zip')
     }
+
+    def "saving the connection form keeps the GBIF area filter and sync details it does not send"() {
+        when:
+        Map kept = GbifSyncService.preserveSyncParameters([protocol: 'DwCA', url: 'file:///new.zip'],
+                '{"url":"file:///old.zip","scope":{"type":"gadm","value":"BEL.2_1"},"region":"BEL.2_1","gbifPubDate":1000,"recordCount":42}')
+
+        then:
+        kept.url == 'file:///new.zip'
+        kept.scope == [type: 'gadm', value: 'BEL.2_1']
+        kept.region == 'BEL.2_1'
+        kept.gbifPubDate == 1000
+        kept.recordCount == 42
+    }
+
+    def "a value sent by the form is not overwritten by the stored one"() {
+        expect:
+        GbifSyncService.preserveSyncParameters([scope: [type: 'none']], '{"scope":{"type":"gadm","value":"BEL.2_1"}}').scope == [type: 'none']
+    }
+
+    def "unknown uids are reported"() {
+        expect:
+        GbifSyncService.unknownUids(['dr1', 'drX', 'dr2'], ['dr1', 'dr2']) == ['drX']
+        GbifSyncService.unknownUids(['dr1'], ['dr1']) == []
+    }
 }

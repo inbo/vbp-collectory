@@ -598,6 +598,10 @@ class GbifService {
                                         def dr = createOrUpdateGBIFResource(new File(tmpFileName))
                                         if (dr) {
                                             storeDownloadScope(dr.uid, downloadScope(l.repatriationCountry, l.region, null))
+                                            Date publishedAt = getGbifDatasetLastUpdated(l.gbifResourceUid)
+                                            if (publishedAt) {
+                                                mergeConnectionParameters(dr.uid, [gbifPubDate: publishedAt.time])
+                                            }
                                         }
                                         l.phase = "GBIF Data resource created..."
                                         if (dr && existingDataResource) {

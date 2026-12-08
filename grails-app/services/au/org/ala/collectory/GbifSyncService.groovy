@@ -77,6 +77,33 @@ class GbifSyncService {
         countRecords(archive)
     }
 
+    /**
+     * The connection parameters that a connection-form save does not manage, and that a sync needs:
+     * the GBIF area filter and the sync details. They are kept when a form saves the connection.
+     */
+    static final List PRESERVED_PARAMETERS = ['scope', 'region', 'gbifPubDate', 'recordCount']
+
+    /**
+     * Keeps the preserved values that the form did not send, so that saving the connection form cannot widen a
+     * filtered GBIF resource at the next sync.
+     */
+    static Map preserveSyncParameters(Map updated, String existingJson) {
+        Map existing = new groovy.json.JsonSlurper().parseText(existingJson ?: '{}') as Map
+        PRESERVED_PARAMETERS.each { key ->
+            if (!updated.containsKey(key) && existing.containsKey(key)) {
+                updated[key] = existing[key]
+            }
+        }
+        updated
+    }
+
+    /**
+     * The uids that were asked for but do not exist as data resources.
+     */
+    static List<String> unknownUids(List<String> requested, List<String> found) {
+        requested.findAll { !(it in found) }
+    }
+
     static File archiveFileOf(DataResource dr) {
         String url = connectionValue(dr, 'url') as String
         if (!url) {
@@ -215,8 +242,8 @@ class GbifSyncService {
     String reloadResource(Map item) {
         DataResource before = DataResource.withTransaction { DataResource.findByUid(item.uid) }
         String regionBefore = before.region
-        // The baseline for the shrink check: the count stored at the last update, else the count of the archive in place
-        Integer recordsBefore = (connectionValue(before, 'recordCount') as Integer) ?: archiveRecordCount(before)
+        // The baseline for the shrink check is the archive in place now. A stored count can be stale when an archive is replaced outside a sync.
+        Integer recordsBefore = archiveRecordCount(before)
 
         String downloadId = startScopedDownload(item.guid, item.scope)
         if (!downloadId) {

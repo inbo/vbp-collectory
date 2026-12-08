@@ -158,7 +158,7 @@ class DataResourceController extends ProviderGroupController {
                 }
             }
         }
-        params.connectionParameters = (cp as JSON).toString()
+        params.connectionParameters = (GbifSyncService.preserveSyncParameters(cp, pg.connectionParameters) as JSON).toString()
 
         // process dates
         def lastChecked = params.remove('lastChecked')

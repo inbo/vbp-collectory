@@ -74,4 +74,24 @@ class GbifControllerSpec extends Specification implements ControllerUnitTest<Gbi
         response.status == 400
         0 * controller.gbifSyncService.startSync(_, _)
     }
+
+    def "startAutomaticSync refuses unknown uids and names them"() {
+        given:
+        DataResource.metaClass.static.findAllByUidInList = { List uids -> [new DataResource(uid: 'dr-known', name: 'Known', guid: 'g', gbifDataset: true)] }
+        controller.gbifSyncService = Mock(GbifSyncService)
+        request.method = 'POST'
+        request.contentType = 'application/json'
+        request.content = '{"scope":"uids","uids":["dr-known","dr-missing"]}'.bytes
+
+        when:
+        controller.startAutomaticSync()
+
+        then:
+        response.status == 400
+        response.text.contains('dr-missing')
+        0 * controller.gbifSyncService.startSyncIfIdle(_, _)
+
+        cleanup:
+        GroovySystem.metaClassRegistry.removeMetaClass(DataResource)
+    }
 }
