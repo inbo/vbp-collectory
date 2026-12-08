@@ -557,6 +557,9 @@ class GbifService {
                             } else {
 
                                 log.info("Submitting " + l + " to be processed")
+                                // Read before the download starts: if GBIF republishes during the download,
+                                // the stored date must stay older than that publication so the next sync picks it up.
+                                Date publishedAt = getGbifDatasetLastUpdated(l.gbifResourceUid)
                                 //1) Start the download
                                 // Same filter as the original download: region code if set, else country code, else none
                                 String downloadId = l.region ? startGBIFDownloadForRegion(l.gbifResourceUid, l.region) : startGBIFDownload(l.gbifResourceUid, l.repatriationCountry)
@@ -598,7 +601,6 @@ class GbifService {
                                         def dr = createOrUpdateGBIFResource(new File(tmpFileName))
                                         if (dr) {
                                             storeDownloadScope(dr.uid, downloadScope(l.repatriationCountry, l.region, null))
-                                            Date publishedAt = getGbifDatasetLastUpdated(l.gbifResourceUid)
                                             if (publishedAt) {
                                                 mergeConnectionParameters(dr.uid, [gbifPubDate: publishedAt.time])
                                             }
