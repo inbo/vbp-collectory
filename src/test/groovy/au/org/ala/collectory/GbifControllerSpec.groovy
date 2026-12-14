@@ -94,4 +94,16 @@ class GbifControllerSpec extends Specification implements ControllerUnitTest<Gbi
         cleanup:
         GroovySystem.metaClassRegistry.removeMetaClass(DataResource)
     }
+
+    def "option 2 without a selected resource goes back to the scan page with a message"() {
+        given:
+        controller.params.method = 'orphans'
+
+        when:
+        controller.launchScan()
+
+        then:
+        response.redirectedUrl.contains('syncScan')
+        flash.message.contains('Select at least one')
+    }
 }

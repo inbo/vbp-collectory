@@ -31,6 +31,7 @@ class GbifSyncService {
     static final int MAX_POLLS = 720
     static final List END_STATUSES = ["SUCCEEDED", "CANCELLED", "FAILED", "KILLED", "SUSPENDED", "UNKNOWN"]
     static final double MIN_RECORD_RATIO = 0.5
+    static final int MAX_HISTORY = 30
 
     def executor = Executors.newSingleThreadExecutor()
     def runs = new ConcurrentHashMap()
@@ -43,6 +44,7 @@ class GbifSyncService {
         String loadGuid = UUID.randomUUID().toString()
         runs[loadGuid] = [loadGuid: loadGuid, label: label, startedAt: new Date(), status: 'RUNNING', plan: [], results: new ConcurrentHashMap()]
         executor.submit({ runSync(loadGuid, uids) } as Callable)
+        pruneHistory()
         log.info("[GBIF-SYNC] run ${loadGuid} queued for ${label}")
         [loadGuid: loadGuid, status: 'RUNNING']
     }
@@ -114,6 +116,33 @@ class GbifSyncService {
 
     Map status(String loadGuid) {
         runs[loadGuid]
+    }
+
+    /**
+     * The run that is queued or running now, or null.
+     */
+    Map activeRun() {
+        runs.values().find { it.status == 'RUNNING' }
+    }
+
+    /**
+     * The most recent runs, newest first, for the history on the scan page.
+     */
+    List recentRuns(int max = 20) {
+        runs.values().sort { it.startedAt }.reverse().take(max)
+    }
+
+    /**
+     * Keeps the history short: the oldest finished runs are forgotten once there are more than MAX_HISTORY.
+     */
+    synchronized void pruneHistory() {
+        int excess = runs.size() - MAX_HISTORY
+        if (excess <= 0) {
+            return
+        }
+        List finished = new ArrayList(runs.values()).findAll { it.status != 'RUNNING' }
+        finished.sort { it.startedAt }
+        finished.take(excess).each { runs.remove(it.loadGuid) }
     }
 
     void runSync(String loadGuid, List<String> uids) {

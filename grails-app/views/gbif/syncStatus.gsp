@@ -36,6 +36,7 @@
 %>
 <h1>GBIF synchronisation</h1>
 <p class="lead">${run.label ?: 'Synchronisation run'}</p>
+<p><g:link controller="gbif" action="syncScan">&larr; Back to the automatic GBIF update page (all runs are listed there)</g:link></p>
 
 <g:if test="${run.status == 'RUNNING'}">
     <div class="sync-banner sync-banner-running">
