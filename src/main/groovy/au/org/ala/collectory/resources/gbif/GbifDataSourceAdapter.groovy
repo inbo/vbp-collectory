@@ -423,6 +423,11 @@ class GbifDataSourceAdapter extends DataSourceAdapter {
         connection.scope = GbifService.downloadScope(configuration.country,
                 configuration.useGadm1Code ? configuration.region : null,
                 configuration.useGeometry ? configuration.geometry : null)
+        // The GBIF publication date from the dataset listing, read before the download, for the automatic sync's date check.
+        // When GBIF gave none, the stored date is kept: the next sync then downloads again, which is safe.
+        if (resource?.sourceUpdated) {
+            connection.gbifPubDate = resource.sourceUpdated.time
+        }
         update.connectionParameters = (new JsonOutput()).toJson(connection)
         return update
     }

@@ -1,6 +1,7 @@
 package au.org.ala.collectory
 
 import grails.converters.JSON
+import grails.util.Holders
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import org.apache.commons.io.FileUtils
@@ -479,6 +480,12 @@ class GbifService {
      * @return
      */
     static String downloadFromGBIF(Map requestBody, URL endpointUrl, String username, String password) throws Exception {
+        // Taxonomy GBIF uses for the taxon fields in the download (e.g. the Catalogue of Life).
+        // Without a checklistKey GBIF falls back to its old Backbone Taxonomy.
+        String checklistKey = Holders.config.getProperty('gbifDownloadChecklistKey', String, '')?.trim()
+        if (checklistKey && !requestBody.containsKey('checklistKey')) {
+            requestBody = requestBody + [checklistKey: checklistKey]
+        }
         StringEntity requestEntity = new StringEntity(
                 JsonOutput.toJson(requestBody),
                 "application/json",
@@ -557,6 +564,9 @@ class GbifService {
                             } else {
 
                                 log.info("Submitting " + l + " to be processed")
+                                // Read before the download starts: if GBIF republishes during the download,
+                                // the stored date must stay older than that publication so the next sync picks it up.
+                                Date publishedAt = getGbifDatasetLastUpdated(l.gbifResourceUid)
                                 //1) Start the download
                                 // Same filter as the original download: region code if set, else country code, else none
                                 String downloadId = l.region ? startGBIFDownloadForRegion(l.gbifResourceUid, l.region) : startGBIFDownload(l.gbifResourceUid, l.repatriationCountry)
@@ -598,7 +608,6 @@ class GbifService {
                                         def dr = createOrUpdateGBIFResource(new File(tmpFileName))
                                         if (dr) {
                                             storeDownloadScope(dr.uid, downloadScope(l.repatriationCountry, l.region, null))
-                                            Date publishedAt = getGbifDatasetLastUpdated(l.gbifResourceUid)
                                             if (publishedAt) {
                                                 mergeConnectionParameters(dr.uid, [gbifPubDate: publishedAt.time])
                                             }
