@@ -202,7 +202,7 @@ class GbifController {
 
         def sync = gbifSyncService.startSyncIfIdle(dataProvider.resources.findAll { it.gbifDataset }*.uid, "data provider ${dataProvider.name} (${dataProvider.uid})")
         if (!sync) {
-            flash.message = "A GBIF sync is already running. Try again when it has finished."
+            flash.message = "A GBIF sync is already running. Its progress is shown below."
             redirect(action: "syncScan")
             return
         }
@@ -257,7 +257,9 @@ class GbifController {
         }
         def sync = gbifSyncService.startSyncIfIdle(found*.uid, label)
         if (!sync) {
-            return renderJsonError(409, "A GBIF sync is already running")
+            response.status = 409
+            render([error: "A GBIF sync is already running", loadGuid: gbifSyncService.activeRun()?.loadGuid] as JSON)
+            return
         }
         response.status = 202
         render([loadGuid: sync.loadGuid, status: sync.status, resources: found.size(), label: label] as JSON)
@@ -275,6 +277,7 @@ class GbifController {
     @PermissionRequired(roles = ['gbifRegistrationRole','ROLE_ADMIN'], scopes = ['REQUIRED_SCOPES'])
     def scanResources() {
         List resources
+        String label
         if (params.uids) {
             List uids = params.uids.toString().split(',').collect { it.trim() }.findAll { it }
             resources = DataResource.findAllByUidInList(uids)
@@ -283,10 +286,15 @@ class GbifController {
                 response.sendError(400, "Unknown data resource uids: ${missing.join(', ')}")
                 return
             }
+            label = params.source == 'orphans' ?
+                    "${resources.size()} selected resource(s) without a data provider" :
+                    "${resources.size()} selected data resource(s)"
         } else if (params.orphans?.toString() == 'true') {
             resources = DataResource.findAllByDataProviderIsNull().findAll { it.gbifDataset && it.guid }
+            label = "${resources.size()} GBIF resource(s) without a data provider"
         } else if (params.all?.toString() == 'true') {
             resources = DataResource.all.findAll { it.gbifDataset && it.guid }
+            label = "all ${resources.size()} GBIF data resource(s)"
         } else {
             response.sendError(400, "Pass uids=<comma separated resource uids>, orphans=true or all=true")
             return
@@ -295,9 +303,9 @@ class GbifController {
             response.sendError(404, "No matching resource found")
             return
         }
-        def sync = gbifSyncService.startSyncIfIdle(resources*.uid, "${resources.size()} resource(s) without a data provider")
+        def sync = gbifSyncService.startSyncIfIdle(resources*.uid, label)
         if (!sync) {
-            flash.message = "A GBIF sync is already running. Try again when it has finished."
+            flash.message = "A GBIF sync is already running. Its progress is shown below."
             redirect(action: "syncScan")
             return
         }
@@ -310,10 +318,10 @@ class GbifController {
     @PermissionRequired(roles = ['gbifRegistrationRole','ROLE_ADMIN'], scopes = ['REQUIRED_SCOPES'])
     def syncScan() {
         def providers = DataProvider.all.sort { it.name }
-        def resources = DataResource.all.findAll { it.guid }.sort { it.name }
-        def orphanCount = DataResource.findAllByDataProviderIsNull().count { it.guid }
-        def allCount = resources.size()
-        render(view: 'syncScan', model: [providers: providers, resources: resources, orphanCount: orphanCount, allCount: allCount])
+        def resources = DataResource.all.findAll { it.gbifDataset && it.guid }.sort { it.name }
+        def orphans = DataResource.findAllByDataProviderIsNull().findAll { it.gbifDataset && it.guid }.sort { it.name }
+        render(view: 'syncScan', model: [providers: providers, resources: resources, orphans: orphans,
+                allCount: resources.size(), activeRun: gbifSyncService.activeRun(), recentRuns: gbifSyncService.recentRuns()])
     }
 
     /**
@@ -331,7 +339,13 @@ class GbifController {
                 redirect(uri: "/ws/gbif/scan/${params.providerUid}")
                 break
             case 'orphans':
-                redirect(uri: "/ws/gbif/scanResources?orphans=true")
+                List uids = params.list('orphanUids').findAll { it }
+                if (!uids) {
+                    flash.message = "Select at least one resource without a data provider first."
+                    redirect(action: 'syncScan')
+                    return
+                }
+                redirect(uri: "/ws/gbif/scanResources?uids=" + uids.join(',') + "&source=orphans")
                 break
             case 'all':
                 redirect(uri: "/ws/gbif/scanResources?all=true")

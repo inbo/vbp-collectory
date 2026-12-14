@@ -279,4 +279,41 @@ class GbifSyncServiceSpec extends Specification implements ServiceUnitTest<GbifS
         GbifSyncService.unknownUids(['dr1', 'drX', 'dr2'], ['dr1', 'dr2']) == ['drX']
         GbifSyncService.unknownUids(['dr1'], ['dr1']) == []
     }
+
+    def "the active run is the one still running"() {
+        given:
+        service.runs['old'] = [loadGuid: 'old', status: 'COMPLETED', startedAt: new Date(1000)]
+        service.runs['now'] = [loadGuid: 'now', status: 'RUNNING', startedAt: new Date(2000)]
+
+        expect:
+        service.activeRun().loadGuid == 'now'
+    }
+
+    def "the history lists the newest run first"() {
+        given:
+        service.runs['a'] = [loadGuid: 'a', status: 'COMPLETED', startedAt: new Date(1000)]
+        service.runs['b'] = [loadGuid: 'b', status: 'COMPLETED', startedAt: new Date(3000)]
+        service.runs['c'] = [loadGuid: 'c', status: 'COMPLETED', startedAt: new Date(2000)]
+
+        expect:
+        service.recentRuns()*.loadGuid == ['b', 'c', 'a']
+    }
+
+    def "the history keeps the running run and drops the oldest finished runs"() {
+        given:
+        (1..(GbifSyncService.MAX_HISTORY + 5)).each { int i ->
+            String guid = 'old-' + i
+            service.runs[guid] = [loadGuid: guid, status: 'COMPLETED', startedAt: new Date(i)]
+        }
+        service.runs['running'] = [loadGuid: 'running', status: 'RUNNING', startedAt: new Date(0)]
+
+        when:
+        service.pruneHistory()
+
+        then:
+        service.runs.size() == GbifSyncService.MAX_HISTORY
+        service.runs.containsKey('running')
+        !service.runs.containsKey('old-1')
+        service.runs.containsKey('old-' + (GbifSyncService.MAX_HISTORY + 5))
+    }
 }
