@@ -40,6 +40,8 @@ class GbifService {
     static final String RIGHTS_FILE = "rights.txt"
     static final String EML_DIRECTORY = "dataset"
     static final String OCCURRENCE_FILE = "occurrence.txt"
+    // The full URI: the pipelines do not recognise the short name "gbifID"
+    static final String GBIF_ID_TERM = "http://rs.gbif.org/terms/1.0/gbifID"
     static final String OCCURRENCE_DOWNLOAD = "occurrence/download/request" //POST request to this to start download
     // GET request to retrieve download
     static final String DOWNLOAD_STATUS = "occurrence/download/" //GET request to this
@@ -175,7 +177,8 @@ class GbifService {
                 def connParams = (new JsonSlurper()).parseText(dr.connectionParameters ?: '{}')
                 connParams.url = 'file:///' + targetFileName
                 connParams.protocol = "DwCA"
-                connParams.termsForUniqueKey = [grailsApplication.config.getProperty('gbifUniqueKeyTerm', String, '') ?: "gbifID"]
+                connParams.termsForUniqueKey = uniqueKeyTerms(connParams.termsForUniqueKey,
+                        grailsApplication.config.getProperty('gbifUniqueKeyTerm', String, ''))
                 //NQ we need a transaction so the this can be executed in a multi-threaded manner.
                 dr.connectionParameters = (new JsonOutput()).toJson(connParams)
                 dr.lastChecked = (new Date()).toTimestamp()
@@ -188,6 +191,21 @@ class GbifService {
             log.error(e.getClass().toString() + " : " + e.getMessage(), e)
             throw e
         }
+    }
+
+    /**
+     * The unique key terms to store with a resource loaded from GBIF. Terms already configured on the resource are
+     * kept: the record UUIDs are based on them, and not every dataset has a value for the default term.
+     *
+     * @param configured The termsForUniqueKey of the resource, if any
+     * @param defaultTerm The gbifUniqueKeyTerm setting, may be empty
+     */
+    static List<String> uniqueKeyTerms(Object configured, String defaultTerm) {
+        // java.util: plain Collection is the domain class of this package
+        def terms = (configured instanceof java.util.Collection ? configured : [configured])
+                .collect { it?.toString()?.trim() }
+                .findAll { it }
+        terms ?: [defaultTerm ?: GBIF_ID_TERM]
     }
 
     /**

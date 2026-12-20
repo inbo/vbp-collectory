@@ -1,6 +1,9 @@
 package au.org.ala.collectory
 
+import grails.testing.gorm.DataTest
 import grails.testing.services.ServiceUnitTest
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
 import spock.lang.Specification
 
 import java.util.concurrent.Callable
@@ -12,7 +15,7 @@ import java.util.zip.ZipOutputStream
 /**
  * Reading the archive of a GBIF download ("Upload GBIF file").
  */
-class GbifServiceSpec extends Specification implements ServiceUnitTest<GbifService> {
+class GbifServiceSpec extends Specification implements ServiceUnitTest<GbifService>, DataTest {
 
     File dir
 
@@ -142,5 +145,40 @@ class GbifServiceSpec extends Specification implements ServiceUnitTest<GbifServi
         load.isComplete()
         !service.loading
         load.phase == 'Failed. Please check your authentication credentials are valid.'
+    }
+
+    def "applying a synced archive to a resource with unique key #configured stores #stored"() {
+        given:
+        mockDomain(DataResource)
+        grailsApplication.config.uploadFilePath = dir.path
+        grailsApplication.config.gbifUniqueKeyTerm = 'occurrenceID'
+        def dr = new DataResource(uid: 'dr1', name: 'Test', userLastModified: 'test',
+                connectionParameters: JsonOutput.toJson(configured == null ? [:] : [termsForUniqueKey: configured]))
+        dr.save(flush: true, failOnError: true)
+        service.dataResourceFetchService = Stub(DataResourceFetchService) { findByUidSafe('dr1') >> dr }
+
+        when:
+        service.applyDwCA(archive(['occurrence.txt': 'gbifID']), 'dr1')
+        def connection = new JsonSlurper().parseText(dr.connectionParameters)
+
+        then:
+        connection.termsForUniqueKey == stored
+        connection.url.endsWith('download.zip')
+
+        cleanup:
+        grailsApplication.config.gbifUniqueKeyTerm = ''
+
+        where:
+        configured                                || stored
+        ['http://rs.gbif.org/terms/1.0/gbifID']   || ['http://rs.gbif.org/terms/1.0/gbifID']
+        ['institutionCode', 'catalogNumber']      || ['institutionCode', 'catalogNumber']
+        null                                      || ['occurrenceID']
+        []                                        || ['occurrenceID']
+        ['']                                      || ['occurrenceID']
+    }
+
+    def "the default unique key is the full gbifID URI"() {
+        expect:
+        GbifService.uniqueKeyTerms(null, '') == ['http://rs.gbif.org/terms/1.0/gbifID']
     }
 }

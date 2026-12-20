@@ -414,7 +414,8 @@ class GbifDataSourceAdapter extends DataSourceAdapter {
         def update = [:]
         connection.url = "file:///${upload.absolutePath}"
         connection.protocol = "DwCA"
-        connection.termsForUniqueKey = [Holders.config.getProperty('gbifUniqueKeyTerm', String, '') ?: "http://rs.gbif.org/terms/1.0/gbifID"]
+        connection.termsForUniqueKey = GbifService.uniqueKeyTerms(connection.termsForUniqueKey,
+                Holders.config.getProperty('gbifUniqueKeyTerm', String, ''))
         if (configuration.useGadm1Code && configuration.region) {
             connection.region = configuration.region
         } else {

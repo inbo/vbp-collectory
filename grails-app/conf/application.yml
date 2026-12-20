@@ -110,8 +110,9 @@ regionName: Australia
 uploadFilePath: /data/collectory/upload/
 uploadExternalUrlPath: http://localhost/upload
 gbifApiUrl: 'https://api.gbif.org/v1/'
-# Term used as unique key for resources repatriated/synced from GBIF (e.g. "occurrenceID").
-# Leave empty to keep the default of using gbifID.
+# Default unique key term for resources repatriated/synced from GBIF (e.g. "occurrenceID").
+# Only used when the resource has no termsForUniqueKey yet: a sync keeps the configured terms.
+# Leave empty to use gbifID.
 gbifUniqueKeyTerm: ""
 # Checklist GBIF uses for taxonomic interpretation (taxonKey, scientificName, ...) in occurrence downloads.
 # "7ddf754f-d193-4cc9-b351-99906754a03b" is the Catalogue of Life eXtended Release.

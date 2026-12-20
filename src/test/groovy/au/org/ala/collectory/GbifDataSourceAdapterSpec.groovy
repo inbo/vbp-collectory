@@ -34,4 +34,17 @@ class GbifDataSourceAdapterSpec extends Specification implements DataTest {
         then:
         connection.gbifPubDate == 1L
     }
+
+    def "the unique key configured on the resource is kept"() {
+        when:
+        Map connection = connectionFor(new ExternalResourceBean(guid: 'g'), [termsForUniqueKey: ['catalogNumber']])
+
+        then:
+        connection.termsForUniqueKey == ['catalogNumber']
+    }
+
+    def "a resource without a unique key gets the default"() {
+        expect:
+        connectionFor(new ExternalResourceBean(guid: 'g'), [:]).termsForUniqueKey == ['http://rs.gbif.org/terms/1.0/gbifID']
+    }
 }
